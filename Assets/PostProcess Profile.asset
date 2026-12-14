@@ -32,13 +32,13 @@ MonoBehaviour:
     m_Value: 1
   resolutionX:
     m_OverrideState: 1
-    m_Value: 320
+    m_Value: 448
   resolutionY:
     m_OverrideState: 1
-    m_Value: 240
+    m_Value: 279
   colorBits:
     m_OverrideState: 1
     m_Value: 4
   dithering:
     m_OverrideState: 1
-    m_Value: 0
+    m_Value: 0.2
