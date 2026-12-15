@@ -16,6 +16,9 @@ namespace Kursacz.Player
         private bool jumpHeld;
         private bool viewHeld;
         private PlayerMotor player;
+        private PlayerCarry carry;
+        private bool useHeld;
+        private Camera viewCamera;
         private Renderer[] body;
         private float yaw;
         private float pitch;
@@ -28,7 +31,9 @@ namespace Kursacz.Player
             yaw = transform.eulerAngles.y;
             player = Instantiate(playerPrefab, spawnPosition, Quaternion.Euler(0f, yaw, 0f));
             body = player.GetComponentsInChildren<Renderer>(true);
-            GetComponent<Camera>().nearClipPlane = 0.05f;
+            carry = player.GetComponent<PlayerCarry>();
+            viewCamera = GetComponent<Camera>();
+            viewCamera.nearClipPlane = 0.05f;
         }
 
         private void OnEnable()
@@ -47,7 +52,9 @@ namespace Kursacz.Player
 
         private void OnDisable()
         {
-            jumpHeld = viewHeld = false;
+            jumpHeld = viewHeld = useHeld = false;
+            if (carry)
+                carry.Drop();
             Cursor.lockState = previousLock;
             Cursor.visible = previousVisibility;
             SetView(true);
@@ -101,12 +108,40 @@ namespace Kursacz.Player
 
             player.Simulate(movement, yaw, sprint, jumpPressed && !jumpHeld, Time.deltaTime);
             jumpHeld = jumpPressed;
+
+            bool usePressed = keys != null && keys.eKey.isPressed;
+            carry.SetAim(EyePosition, LookRotation * Vector3.forward);
+            if (usePressed && !useHeld)
+                carry.Toggle();
+            useHeld = usePressed;
+        }
+
+        private Vector3 EyePosition => player.transform.position + Vector3.up * eyeHeight;
+        private Quaternion LookRotation => Quaternion.Euler(pitch, yaw, 0f);
+
+        private void OnGUI()
+        {
+            if (Event.current.type != EventType.Repaint || !viewCamera.enabled)
+                return;
+
+            Vector2 center = viewCamera.pixelRect.center;
+            center.y = Screen.height - center.y;
+
+            DrawDot(center, 7f, Color.black);
+            DrawDot(center, 5f, Color.white);
+        }
+
+        private static void DrawDot(Vector2 center, float size, Color color)
+        {
+            Rect bounds = new Rect(center - Vector2.one * (size * 0.5f), Vector2.one * size);
+            GUI.DrawTexture(bounds, Texture2D.whiteTexture, ScaleMode.StretchToFill,
+                true, 0f, color, 0f, size * 0.5f);
         }
 
         private void LateUpdate()
         {
-            Quaternion rotation = Quaternion.Euler(pitch, yaw, 0f);
-            Vector3 position = player.transform.position + Vector3.up * eyeHeight;
+            Quaternion rotation = LookRotation;
+            Vector3 position = EyePosition;
             if (thirdPerson)
             {
                 Vector3 back = rotation * Vector3.back;
