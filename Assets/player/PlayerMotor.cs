@@ -16,6 +16,9 @@ namespace Kursacz.Player
         private Animator animator;
         private float verticalSpeed;
 
+        public float WalkSpeed => walkSpeed;
+        public float RunSpeed => runSpeed;
+
         private void Awake()
         {
             capsule = GetComponent<CharacterController>();

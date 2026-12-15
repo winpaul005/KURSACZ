@@ -10,9 +10,30 @@ namespace Kursacz.Player
         [SerializeField, Min(0.5f)] private float holdDistance = 1.4f;
 
         private readonly RaycastHit[] hits = new RaycastHit[16];
+        private static readonly int Armed = Animator.StringToHash("Armed");
+        private Animator animator;
+        private Transform handSocket;
+        private Transform viewSocket;
+        private HandItem equipped;
         private Carriable held;
+        private bool firstPerson;
         private Vector3 eyeOffset;
         private Vector3 direction;
+
+        private void Awake()
+        {
+            animator = GetComponent<Animator>();
+            handSocket = new GameObject("WeaponSocket").transform;
+            handSocket.SetParent(animator.GetBoneTransform(HumanBodyBones.RightHand), false);
+        }
+
+        public void SetLocalView(Transform socket, bool useFirstPerson)
+        {
+            viewSocket = socket;
+            firstPerson = useFirstPerson && socket;
+            if (equipped)
+                equipped.SetView(viewSocket, firstPerson);
+        }
 
         public void SetAim(Vector3 eye, Vector3 forward)
         {
@@ -22,6 +43,9 @@ namespace Kursacz.Player
 
         public void Toggle()
         {
+            if (equipped)
+                return;
+
             if (held)
             {
                 Drop();
@@ -52,12 +76,21 @@ namespace Kursacz.Player
 
             if (body && body.mass <= maxMass && body.TryGetComponent(out Carriable item)
                 && item.TryClaim(this))
+            {
                 held = item;
+                if (body.TryGetComponent(out HandItem equipment))
+                {
+                    equipped = equipment;
+                    equipped.Equip(this, handSocket);
+                    equipped.SetView(viewSocket, firstPerson);
+                    animator.SetBool(Armed, true);
+                }
+            }
         }
 
         private void FixedUpdate()
         {
-            if (!held)
+            if (!held || equipped)
                 return;
 
             Vector3 eye = transform.position + eyeOffset;
@@ -81,8 +114,32 @@ namespace Kursacz.Player
             body.AddTorque(-body.angularVelocity * 8f, ForceMode.Acceleration);
         }
 
+        public void DropEquipment()
+        {
+            if (equipped)
+                Drop();
+        }
+
         public void Drop()
         {
+            if (equipped)
+            {
+                Vector3 start = transform.position + Vector3.up * 1.1f;
+                Vector3 forward = transform.forward;
+                float distance = 0.95f;
+                int count = Physics.SphereCastNonAlloc(start, 0.25f, forward, hits,
+                    distance, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+                for (int i = 0; i < count; i++)
+                {
+                    if (!hits[i].collider.transform.IsChildOf(transform))
+                        distance = Mathf.Min(distance, Mathf.Max(0f, hits[i].distance - 0.02f));
+                }
+
+                equipped.Unequip(start + forward * distance, transform.rotation * Quaternion.Euler(-90f, 0f, -90f));
+                equipped = null;
+                animator.SetBool(Armed, false);
+            }
+
             if (held)
                 held.Release(this);
             held = null;

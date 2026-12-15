@@ -12,12 +12,25 @@ namespace Kursacz.Player
         [SerializeField, Min(0f)] private float eyeHeight = 1.52f;
         [SerializeField, Min(0f)] private float followDistance = 3f;
 
+        [Header("Camera motion")]
+        [SerializeField, Min(0f)] private float bobHeight = 0.035f;
+        [SerializeField, Min(0f)] private float bobSway = 0.022f;
+        [SerializeField, Range(0f, 15f)] private float strafeTilt = 5f;
+
+        private CharacterController capsule;
+        private float stridePhase;
+        private float bobAmount;
+        private float roll;
+        private Vector3 bobOffset;
+
         private readonly RaycastHit[] cameraHits = new RaycastHit[16];
         private bool jumpHeld;
         private bool viewHeld;
         private PlayerMotor player;
         private PlayerCarry carry;
         private bool useHeld;
+        private bool dropHeld;
+        private Transform viewSocket;
         private Camera viewCamera;
         private Renderer[] body;
         private float yaw;
@@ -32,6 +45,9 @@ namespace Kursacz.Player
             player = Instantiate(playerPrefab, spawnPosition, Quaternion.Euler(0f, yaw, 0f));
             body = player.GetComponentsInChildren<Renderer>(true);
             carry = player.GetComponent<PlayerCarry>();
+            capsule = player.GetComponent<CharacterController>();
+            viewSocket = new GameObject("FirstPersonSocket").transform;
+            viewSocket.SetParent(transform, false);
             viewCamera = GetComponent<Camera>();
             viewCamera.nearClipPlane = 0.05f;
         }
@@ -52,7 +68,9 @@ namespace Kursacz.Player
 
         private void OnDisable()
         {
-            jumpHeld = viewHeld = useHeld = false;
+            jumpHeld = viewHeld = useHeld = dropHeld = false;
+            stridePhase = bobAmount = roll = 0f;
+            bobOffset = Vector3.zero;
             if (carry)
                 carry.Drop();
             Cursor.lockState = previousLock;
@@ -69,6 +87,8 @@ namespace Kursacz.Player
         private void SetView(bool external)
         {
             thirdPerson = external;
+            if (carry)
+                carry.SetLocalView(viewSocket, !external);
             foreach (Renderer part in body)
             {
                 if (part)
@@ -107,17 +127,46 @@ namespace Kursacz.Player
             }
 
             player.Simulate(movement, yaw, sprint, jumpPressed && !jumpHeld, Time.deltaTime);
+            UpdateCameraMotion(Time.deltaTime);
             jumpHeld = jumpPressed;
 
             bool usePressed = keys != null && keys.eKey.isPressed;
             carry.SetAim(EyePosition, LookRotation * Vector3.forward);
-            if (usePressed && !useHeld)
+            bool dropPressed = keys != null && keys.gKey.isPressed;
+            if (dropPressed && !dropHeld)
+                carry.DropEquipment();
+            else if (usePressed && !useHeld)
                 carry.Toggle();
             useHeld = usePressed;
+            dropHeld = dropPressed;
         }
 
-        private Vector3 EyePosition => player.transform.position + Vector3.up * eyeHeight;
-        private Quaternion LookRotation => Quaternion.Euler(pitch, yaw, 0f);
+        private Vector3 EyePosition => player.transform.position + Vector3.up * eyeHeight + bobOffset;
+        private Quaternion LookRotation => Quaternion.Euler(pitch, yaw, roll);
+
+        private void UpdateCameraMotion(float dt)
+        {
+            Vector3 velocity = capsule.isGrounded ? capsule.velocity : Vector3.zero;
+            velocity.y = 0f;
+            float speed = velocity.magnitude;
+            if (speed < 0.05f)
+                speed = 0f;
+
+            Vector3 right = player.transform.right;
+            float blend = 1f - Mathf.Exp(-14f * dt);
+            float walkSpeed = Mathf.Max(0.01f, player.WalkSpeed);
+            float side = speed > 0f ? Mathf.Clamp(Vector3.Dot(velocity, right) / walkSpeed, -1f, 1f) : 0f;
+            roll = Mathf.Lerp(roll, -side * strafeTilt, blend);
+
+            // One full sway per left/right stride, two vertical steps.
+            float running = Mathf.InverseLerp(walkSpeed, Mathf.Max(walkSpeed, player.RunSpeed), speed);
+            float walking = Mathf.Clamp01(speed / walkSpeed);
+            float frequency = Mathf.Lerp(0.86f, 1.36f, running) * walking;
+            stridePhase = Mathf.Repeat(stridePhase + dt * frequency * 2f * Mathf.PI, 2f * Mathf.PI);
+            bobAmount = Mathf.Lerp(bobAmount, walking + 0.45f * running, blend);
+            bobOffset = bobAmount * (right * (bobSway * Mathf.Sin(stridePhase))
+                + Vector3.up * (bobHeight * Mathf.Sin(2f * stridePhase)));
+        }
 
         private void OnGUI()
         {
