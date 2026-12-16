@@ -1,3 +1,4 @@
+using Kursacz.Netcode;
 using UnityEngine;
 
 namespace Kursacz.Player
@@ -26,12 +27,17 @@ namespace Kursacz.Player
         private GameObject preview;
         private PlayerCarry owner;
         private bool previousVisibility;
+        private bool keepRoot;
+        private bool wasKinematic;
+
+        public PlayerCarry Holder => owner;
 
         private void Awake()
         {
             body = GetComponent<Rigidbody>();
             shape = GetComponent<Collider>();
             mesh = GetComponent<MeshRenderer>();
+            keepRoot = TryGetComponent<NetworkProp>(out _);
         }
 
         public void Equip(PlayerCarry player, Transform socket)
@@ -42,14 +48,21 @@ namespace Kursacz.Player
             originalParent = transform.parent;
             originalScale = transform.localScale;
             previousVisibility = mesh.forceRenderingOff;
-            body.linearVelocity = Vector3.zero;
-            body.angularVelocity = Vector3.zero;
+            wasKinematic = body.isKinematic;
+            if (!wasKinematic)
+            {
+                body.linearVelocity = Vector3.zero;
+                body.angularVelocity = Vector3.zero;
+            }
             body.isKinematic = true;
             shape.enabled = false;
             socket.localPosition = handOffset;
             UpdateGrip();
-            transform.SetParent(socket, true);
-            transform.SetLocalPositionAndRotation(-grip, Quaternion.identity);
+            if (!keepRoot)
+            {
+                transform.SetParent(socket, true);
+                transform.SetLocalPositionAndRotation(-grip, Quaternion.identity);
+            }
         }
 
         private void LateUpdate()
@@ -63,6 +76,10 @@ namespace Kursacz.Player
             float weight = Mathf.InverseLerp(0f, 0.5f, animator.GetFloat(Speed));
             handSocket.localRotation = Quaternion.Slerp(
                 Quaternion.Euler(idleHandAngles), Quaternion.Euler(handAngles), weight);
+            if (keepRoot)
+                transform.SetPositionAndRotation(
+                    handSocket.position - handSocket.rotation * Vector3.Scale(grip, transform.lossyScale),
+                    handSocket.rotation);
         }
 
         public void SetView(Transform socket, bool firstPerson)
@@ -100,14 +117,18 @@ namespace Kursacz.Player
             }
 
             mesh.forceRenderingOff = previousVisibility;
-            transform.SetParent(originalParent, false);
-            transform.localScale = originalScale;
+            if (!keepRoot)
+            {
+                transform.SetParent(originalParent, false);
+                transform.localScale = originalScale;
+            }
             transform.SetPositionAndRotation(position, rotation);
             body.position = position;
             body.rotation = rotation;
             shape.enabled = true;
-            body.isKinematic = false;
-            body.WakeUp();
+            body.isKinematic = wasKinematic;
+            if (!wasKinematic)
+                body.WakeUp();
         }
 
         private void OnDisable()

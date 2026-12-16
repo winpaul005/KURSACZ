@@ -18,6 +18,11 @@ namespace Kursacz.Player
 
         public float WalkSpeed => walkSpeed;
         public float RunSpeed => runSpeed;
+        public float AnimationSpeed
+        {
+            get => animator.GetFloat(Speed);
+            set => animator.SetFloat(Speed, value);
+        }
 
         private void Awake()
         {

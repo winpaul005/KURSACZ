@@ -20,6 +20,11 @@ namespace Kursacz.Player
         private Vector3 eyeOffset;
         private Vector3 direction;
 
+        public bool HasEquipment => equipped;
+        public Transform HandSocket => handSocket;
+        public void SetArmed(bool armed) => animator.SetBool(Armed, armed);
+        public void UpdateEquipmentView(HandItem item) => item.SetView(viewSocket, firstPerson);
+
         private void Awake()
         {
             animator = GetComponent<Animator>();
@@ -82,8 +87,8 @@ namespace Kursacz.Player
                 {
                     equipped = equipment;
                     equipped.Equip(this, handSocket);
-                    equipped.SetView(viewSocket, firstPerson);
-                    animator.SetBool(Armed, true);
+                    UpdateEquipmentView(equipped);
+                    SetArmed(true);
                 }
             }
         }
@@ -137,7 +142,7 @@ namespace Kursacz.Player
 
                 equipped.Unequip(start + forward * distance, transform.rotation * Quaternion.Euler(-90f, 0f, -90f));
                 equipped = null;
-                animator.SetBool(Armed, false);
+                SetArmed(false);
             }
 
             if (held)

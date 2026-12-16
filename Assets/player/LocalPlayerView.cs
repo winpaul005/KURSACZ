@@ -1,3 +1,4 @@
+using Kursacz.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -6,10 +7,13 @@ namespace Kursacz.Player
     [RequireComponent(typeof(Camera))]
     public sealed class LocalPlayerView : MonoBehaviour
     {
+        public const float DefaultEyeHeight = 1.52f;
+
+        [SerializeField] private NetworkProcessor multiplayer;
         [SerializeField] private PlayerMotor playerPrefab;
         [SerializeField] private Vector3 spawnPosition = new Vector3(0f, 0.05f, -10f);
         [SerializeField, Min(0f)] private float sensitivity = 0.1f;
-        [SerializeField, Min(0f)] private float eyeHeight = 1.52f;
+        [SerializeField, Min(0f)] private float eyeHeight = DefaultEyeHeight;
         [SerializeField, Min(0f)] private float followDistance = 3f;
 
         [Header("Camera motion")]
@@ -22,6 +26,7 @@ namespace Kursacz.Player
         private float bobAmount;
         private float roll;
         private Vector3 bobOffset;
+        private Vector3 lastPosition;
 
         private readonly RaycastHit[] cameraHits = new RaycastHit[16];
         private bool jumpHeld;
@@ -32,7 +37,9 @@ namespace Kursacz.Player
         private bool dropHeld;
         private Transform viewSocket;
         private Camera viewCamera;
-        private Renderer[] body;
+        private Renderer[] body = System.Array.Empty<Renderer>();
+        private NetworkPlayer networkPlayer;
+        private bool inputWasActive;
         private float yaw;
         private float pitch;
         private bool thirdPerson;
@@ -42,22 +49,22 @@ namespace Kursacz.Player
         private void Awake()
         {
             yaw = transform.eulerAngles.y;
-            player = Instantiate(playerPrefab, spawnPosition, Quaternion.Euler(0f, yaw, 0f));
-            body = player.GetComponentsInChildren<Renderer>(true);
-            carry = player.GetComponent<PlayerCarry>();
-            capsule = player.GetComponent<CharacterController>();
             viewSocket = new GameObject("FirstPersonSocket").transform;
             viewSocket.SetParent(transform, false);
             viewCamera = GetComponent<Camera>();
             viewCamera.nearClipPlane = 0.05f;
+            if (!multiplayer)
+                Bind(Instantiate(playerPrefab, spawnPosition, Quaternion.Euler(0f, yaw, 0f)));
         }
 
         private void OnEnable()
         {
             previousLock = Cursor.lockState;
             previousVisibility = Cursor.visible;
-            LockCursor();
-            SetView(false);
+            if (!multiplayer)
+                LockCursor();
+            if (player)
+                SetView(false);
         }
 
         private static void LockCursor()
@@ -71,17 +78,39 @@ namespace Kursacz.Player
             jumpHeld = viewHeld = useHeld = dropHeld = false;
             stridePhase = bobAmount = roll = 0f;
             bobOffset = Vector3.zero;
-            if (carry)
+            inputWasActive = false;
+            if (carry && !multiplayer)
                 carry.Drop();
             Cursor.lockState = previousLock;
             Cursor.visible = previousVisibility;
-            SetView(true);
+            if (player)
+                SetView(true);
         }
 
         private void OnDestroy()
         {
-            if (player)
+            if (player && !multiplayer)
                 Destroy(player.gameObject);
+        }
+
+        private void Bind(PlayerMotor next)
+        {
+            if (player)
+                SetView(true);
+            player = next;
+            carry = next ? next.GetComponent<PlayerCarry>() : null;
+            capsule = next ? next.GetComponent<CharacterController>() : null;
+            body = next ? next.GetComponentsInChildren<Renderer>(true) : System.Array.Empty<Renderer>();
+            jumpHeld = viewHeld = useHeld = dropHeld = false;
+            stridePhase = bobAmount = roll = pitch = 0f;
+            bobOffset = Vector3.zero;
+            inputWasActive = false;
+            if (next)
+            {
+                lastPosition = next.transform.position;
+                yaw = next.transform.eulerAngles.y;
+                SetView(false);
+            }
         }
 
         private void SetView(bool external)
@@ -98,7 +127,24 @@ namespace Kursacz.Player
 
         private void Update()
         {
-            Mouse mouse = Mouse.current;
+            if (multiplayer)
+            {
+                NetworkPlayer.TryGetLocal(out var local);
+                networkPlayer = local;
+                PlayerMotor next = local && local.IsSpawned(false) ? local.GetComponent<PlayerMotor>() : null;
+                if (!ReferenceEquals(next, player))
+                    Bind(next);
+            }
+
+            if (!player)
+                return;
+
+            bool inputActive = !multiplayer || multiplayer.AcceptsInput;
+            if (inputActive && !inputWasActive)
+                LockCursor();
+            inputWasActive = inputActive;
+
+            Mouse mouse = inputActive ? Mouse.current : null;
             if (mouse != null)
             {
                 if (mouse.leftButton.wasPressedThisFrame && Cursor.lockState != CursorLockMode.Locked)
@@ -109,7 +155,7 @@ namespace Kursacz.Player
                 pitch = Mathf.Clamp(pitch - look.y, -85f, 85f);
             }
 
-            Keyboard keys = Keyboard.current;
+            Keyboard keys = inputActive ? Keyboard.current : null;
             bool viewPressed = keys != null && keys.cKey.isPressed;
             bool jumpPressed = keys != null && keys.spaceKey.isPressed;
             if (viewPressed && !viewHeld)
@@ -126,17 +172,26 @@ namespace Kursacz.Player
                 sprint = keys.shiftKey.isPressed;
             }
 
-            player.Simulate(movement, yaw, sprint, jumpPressed && !jumpHeld, Time.deltaTime);
-            UpdateCameraMotion(Time.deltaTime);
-            jumpHeld = jumpPressed;
-
             bool usePressed = keys != null && keys.eKey.isPressed;
-            carry.SetAim(EyePosition, LookRotation * Vector3.forward);
             bool dropPressed = keys != null && keys.gKey.isPressed;
-            if (dropPressed && !dropHeld)
-                carry.DropEquipment();
-            else if (usePressed && !useHeld)
-                carry.Toggle();
+            if (networkPlayer)
+            {
+                networkPlayer.SubmitInput(movement, yaw, pitch, sprint, jumpPressed && !jumpHeld,
+                    usePressed && !useHeld, dropPressed && !dropHeld);
+                UpdateCameraMotion(Time.deltaTime);
+            }
+            else
+            {
+                player.Simulate(movement, yaw, sprint, jumpPressed && !jumpHeld, Time.deltaTime);
+                UpdateCameraMotion(Time.deltaTime);
+                carry.SetAim(EyePosition, LookRotation * Vector3.forward);
+                if (dropPressed && !dropHeld)
+                    carry.DropEquipment();
+                else if (usePressed && !useHeld)
+                    carry.Toggle();
+            }
+
+            jumpHeld = jumpPressed;
             useHeld = usePressed;
             dropHeld = dropPressed;
         }
@@ -146,7 +201,11 @@ namespace Kursacz.Player
 
         private void UpdateCameraMotion(float dt)
         {
-            Vector3 velocity = capsule.isGrounded ? capsule.velocity : Vector3.zero;
+            Vector3 position = player.transform.position;
+            Vector3 velocity = networkPlayer && !networkPlayer.isServer
+                ? (networkPlayer.Grounded && dt > 0f ? (position - lastPosition) / dt : Vector3.zero)
+                : (capsule.isGrounded ? capsule.velocity : Vector3.zero);
+            lastPosition = position;
             velocity.y = 0f;
             float speed = velocity.magnitude;
             if (speed < 0.05f)
@@ -170,7 +229,8 @@ namespace Kursacz.Player
 
         private void OnGUI()
         {
-            if (Event.current.type != EventType.Repaint || !viewCamera.enabled)
+            if (!player || Event.current.type != EventType.Repaint || !viewCamera.enabled
+                || (multiplayer && !multiplayer.AcceptsInput))
                 return;
 
             Vector2 center = viewCamera.pixelRect.center;
@@ -189,6 +249,9 @@ namespace Kursacz.Player
 
         private void LateUpdate()
         {
+            if (!player)
+                return;
+
             Quaternion rotation = LookRotation;
             Vector3 position = EyePosition;
             if (thirdPerson)
