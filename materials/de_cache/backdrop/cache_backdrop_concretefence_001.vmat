@@ -1,0 +1,36 @@
+"Layer0"
+{
+	"shader"	"csgo_complex.vfx"
+	"F_ALPHA_TEST"	"1"
+	"g_bFogEnabled"	"1"
+	"g_nScaleTexCoordUByModelScaleAxis"	"0"
+	"g_nScaleTexCoordVByModelScaleAxis"	"0"
+	"g_nTextureAddressModeU"	"0"
+	"g_nTextureAddressModeV"	"0"
+	"g_flAlphaTestReference"	"0.628"
+	"g_flAntiAliasedEdgeStrength"	"0.004"
+	"g_flMetalness"	"0"
+	"g_flModelTintAmount"	"1"
+	"g_flTexCoordRotation"	"0"
+	"g_vColorTint"	"[1.000000 1.000000 1.000000 0.000000]"
+	"g_vTexCoordCenter"	"[0.500000 0.500000 0.000000 0.000000]"
+	"g_vTexCoordOffset"	"[0.000000 0.000000 0.000000 0.000000]"
+	"g_vTexCoordScale"	"[1.000000 1.000000 0.000000 0.000000]"
+	"g_vTexCoordScrollSpeed"	"[0.000000 0.000000 0.000000 0.000000]"
+	"TextureRoughness"	"[1.000000 1.000000 1.000000 0.000000]"
+	"TextureAmbientOcclusion"	"materials/default/default_ao.tga"
+	"TextureColor"	"materials/de_cache/backdrop/cache_backdrop_concretefence_color.png"
+	"TextureTranslucency"	"materials/de_cache/backdrop/cache_backdrop_concretefence_d67e1f82_trans.png"
+	"TextureNormal"	"materials/de_cache/backdrop/cache_backdrop_concretefence_001_vmat_g_tnormal_53b47c48.png"
+	"Compiled Textures"
+	{
+		"g_tAmbientOcclusion"	"materials/default/default_ao_tga_559f1ac6.vtex"
+		"g_tColor"	"materials/de_cache/backdrop/cache_backdrop_concretefence_color_psd_d67e1f82.vtex"
+		"g_tNormal"	"materials/de_cache/backdrop/cache_backdrop_concretefence_001_vmat_g_tnormal_53b47c48.vtex"
+	}
+	"SystemAttributes"
+	{
+		"WorldMappingHeight"	"512"
+		"WorldMappingWidth"	"512"
+	}
+}
