@@ -14,5 +14,3 @@ The host runs movement, pickup checks, and prop physics. The original single-pla
 
 See the [PurrNet setup and Unity menu guide](docs/purrnet.md) for scene wiring and input replication.
 
-See the [lobby service setup](services/lobbies/README.md) to join a PurrNet server by lobby ID through an authenticated HTTPS API.
-
