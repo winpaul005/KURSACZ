@@ -1,4 +1,9 @@
 ﻿<Solution>
+  <Project Path="PurrVoice.Runtime.csproj" />
+  <Project Path="PurrVoice.Editor.csproj" />
   <Project Path="Assembly-CSharp.csproj" />
+  <Project Path="PurrVoice.uLipSync.Runtime.csproj" />
+  <Project Path="PurrVoice.uLipSync.Editor.csproj" />
   <Project Path="Assembly-CSharp-Editor.csproj" />
+  <Project Path="PurrNet.Microphone.csproj" />
 </Solution>
