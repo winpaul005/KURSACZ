@@ -5,12 +5,15 @@ using UnityEngine.InputSystem;
 
 namespace Kursacz.Netcode
 {
-    [RequireComponent(typeof(NetworkManager), typeof(UDPTransport))]
+    [RequireComponent(typeof(NetworkManager), typeof(UDPTransport),typeof(APIBridge))]
     public sealed class NetworkProcessor : MonoBehaviour
     {
         private NetworkManager manager;
         private UDPTransport udp;
+        private APIBridge apiBridge;
         private string address = "127.0.0.1";
+        private string loginUI = "username";
+        private string passwdUI = "passwd";
         private bool showMenu = true;
         private bool wasRunning;
 
@@ -18,6 +21,7 @@ namespace Kursacz.Netcode
         {
             manager = GetComponent<NetworkManager>();
             udp = GetComponent<UDPTransport>();
+            apiBridge = GetComponent<APIBridge>();
             Application.runInBackground = true;
         }
 
@@ -47,7 +51,7 @@ namespace Kursacz.Netcode
             if (!showMenu && NetworkPlayer.TryGetLocal(out _))
                 return;
 
-            GUILayout.BeginArea(new Rect(16, 16, 260, 145), GUI.skin.box);
+            GUILayout.BeginArea(new Rect(16, 16, 260, 400), GUI.skin.box);
             GUILayout.Label($"KURSACZ Multiplayer   ·   UDP {udp.serverPort}");
             if (Running)
             {
@@ -62,21 +66,35 @@ namespace Kursacz.Netcode
             }
             else
             {
-                address = GUILayout.TextField(address, 255);
-                if (GUILayout.Button("Host"))
+                if(apiBridge.isLoggedIn())
                 {
-                    udp.address = "127.0.0.1";
-                    manager.StartHost();
-                    showMenu = false;
+                    address = GUILayout.TextField(address, 255);
+                    if (GUILayout.Button("Host"))
+                    {
+                        udp.address = "127.0.0.1";
+                        manager.StartHost();
+                        showMenu = false;
+                    }
+
+                    GUI.enabled = !string.IsNullOrWhiteSpace(address);
+                    if (GUILayout.Button("Join"))
+                    {
+                        udp.address = address.Trim();
+                        manager.StartClient();
+                        showMenu = false;
+                    }                   
+                }
+                else
+                {
+                    loginUI = GUILayout.TextField(loginUI,255);
+                    passwdUI = GUILayout.PasswordField(passwdUI,'-',255);
+                    if(GUILayout.Button("Login"))
+                    {
+                        StartCoroutine(apiBridge.authHttp(new AuthDTO(){name = loginUI, password = passwdUI}));
+                    }
+
                 }
 
-                GUI.enabled = !string.IsNullOrWhiteSpace(address);
-                if (GUILayout.Button("Join"))
-                {
-                    udp.address = address.Trim();
-                    manager.StartClient();
-                    showMenu = false;
-                }
                 GUI.enabled = true;
             }
             GUILayout.EndArea();
