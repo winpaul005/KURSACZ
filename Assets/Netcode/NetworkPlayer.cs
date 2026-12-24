@@ -10,6 +10,21 @@ namespace Kursacz.Netcode
         private readonly SyncVar<float> speed = new(sendIntervalInSeconds: 0.05f);
         private readonly SyncVar<bool> grounded = new();
         private readonly SyncVar<bool> armed = new();
+        private readonly SyncVar<bool> flashlightOn = new();
+        private readonly SyncVar<float> flashlightPitch = new(sendIntervalInSeconds: 0.05f);
+        private PlayerFlashlight flashlight;
+        private readonly SyncVar<string> inventory = new("");
+        private string submitted;
+        private SlotState acknowledged;
+        private SlotState predicted;
+        private float pendingSince = float.PositiveInfinity;
+        private string inventorySession;
+        private int publishedRevision = -1;
+        private int pendingSlot = -1;
+        private APIBridge bridge;
+        public string Inventory => inventory.value;
+        public bool InventoryPending => Time.unscaledTime - pendingSince > 0.6f;
+        public SlotState DisplaySlots => acknowledged ?? predicted;
         private PlayerMotor motor;
         private PlayerCarry carry;
         private CharacterController capsule;
@@ -21,15 +36,23 @@ namespace Kursacz.Netcode
         private bool sprint;
         private bool jump;
         private bool use;
+        private bool useHeld;
+        private bool cancelUse;
+        private readonly SyncVar<float> swapProgress = new(sendIntervalInSeconds: 0.05f);
+        public float SwapProgress => swapProgress.value;
         private bool drop;
+        private bool attack;
+        private bool sendAttack;
         private bool sendJump;
         private bool sendUse;
         private bool sendDrop;
 
         public bool Grounded => isServer ? capsule.isGrounded : grounded.value;
+        public bool FlashlightOn => flashlightOn.value;
 
         private void Awake()
         {
+            flashlight = GetComponent<PlayerFlashlight>();
             motor = GetComponent<PlayerMotor>();
             carry = GetComponent<PlayerCarry>();
             capsule = GetComponent<CharacterController>();
@@ -37,37 +60,38 @@ namespace Kursacz.Netcode
         }
 
         public void SubmitInput(Vector2 movement, float lookYaw, float lookPitch, bool run,
-            bool jumpPressed, bool usePressed, bool dropPressed)
+            bool jumpPressed, bool usePressed, bool dropPressed, bool held, bool cancel, bool attackPressed)
         {
             if (!isOwner || !IsSpawned(false))
                 return;
 
+            sendAttack |= attackPressed;
             sendJump |= jumpPressed;
             sendUse |= usePressed;
             sendDrop |= dropPressed;
             if (isServer)
-                StoreInput(movement, lookYaw, lookPitch, run, sendJump, sendUse, sendDrop);
+                StoreInput(movement, lookYaw, lookPitch, run, sendJump, sendUse, sendDrop, held, cancel, sendAttack);
             else
             {
                 if (Time.unscaledTime < nextSendTime)
                     return;
 
                 nextSendTime = Time.unscaledTime + 1f / 30f;
-                SendInput(movement, lookYaw, lookPitch, run, sendJump, sendUse, sendDrop);
+                SendInput(movement, lookYaw, lookPitch, run, sendJump, sendUse, sendDrop, held, cancel, sendAttack);
             }
 
-            sendJump = sendUse = sendDrop = false;
+            sendAttack = sendJump = sendUse = sendDrop = false;
         }
 
         [ServerRpc]
         private void SendInput(Vector2 movement, float lookYaw, float lookPitch, bool run,
-            bool jumpPressed, bool usePressed, bool dropPressed)
+            bool jumpPressed, bool usePressed, bool dropPressed, bool held, bool cancel, bool attackPressed)
         {
-            StoreInput(movement, lookYaw, lookPitch, run, jumpPressed, usePressed, dropPressed);
+            StoreInput(movement, lookYaw, lookPitch, run, jumpPressed, usePressed, dropPressed, held, cancel, attackPressed);
         }
 
         private void StoreInput(Vector2 movement, float lookYaw, float lookPitch, bool run,
-            bool jumpPressed, bool usePressed, bool dropPressed)
+            bool jumpPressed, bool usePressed, bool dropPressed, bool held, bool cancel, bool attackPressed)
         {
             if (!float.IsFinite(movement.x) || !float.IsFinite(movement.y)
                 || !float.IsFinite(lookYaw) || !float.IsFinite(lookPitch))
@@ -77,42 +101,105 @@ namespace Kursacz.Netcode
             yaw = Mathf.Repeat(lookYaw, 360f);
             pitch = Mathf.Clamp(lookPitch, -85f, 85f);
             sprint = run;
+            attack |= attackPressed;
             jump |= jumpPressed;
             use |= usePressed;
+            useHeld = held;
+            cancelUse |= cancel;
             drop |= dropPressed;
             lastInputTime = Time.unscaledTime;
         }
 
-        public void RequestLootbox(int box)
+        public void SelectSlot(int slot)
         {
             if (!isOwner || !IsSpawned(false))
                 return;
             if (isServer)
-                CheckLootbox(box);
+                pendingSlot = slot;
             else
-                RequestLootboxServer(box);
+                SelectSlotServer(slot);
         }
 
-        [ServerRpc]
-        private void RequestLootboxServer(int box)
+        [ServerRpc(requireOwnership: true)]
+        private void SelectSlotServer(int slot)
         {
-            CheckLootbox(box);
+            if (slot >= 0 && slot < PlayerCarry.Capacity)
+                pendingSlot = slot;
         }
 
-        private void CheckLootbox(int box)
+        private void PublishInventory()
         {
-            var lobby = networkManager.GetComponent<NetworkProcessor>();
-            bool allowed = lobby.IsNearLootbox(box, transform.position);
-            if (isOwner)
-                lobby.OnLootboxChecked(box, allowed);
-            else if (owner.HasValue)
-                LootboxCheckedTarget(owner.Value, box, allowed);
+            if (publishedRevision == carry.Revision)
+                return;
+
+            publishedRevision = carry.Revision;
+            inventory.value = JsonUtility.ToJson(new SlotState(carry));
         }
 
-        [TargetRpc]
-        private void LootboxCheckedTarget(PlayerID target, int box, bool allowed)
+        // Only the owning client has its account credentials. Physics stays on the host.
+        private void SyncLocalInventory()
         {
-            networkManager.GetComponent<NetworkProcessor>().OnLootboxChecked(box, allowed);
+            if (!isOwner || string.IsNullOrEmpty(inventory.value) || inventory.value == submitted)
+                return;
+
+            if (inventorySession == null)
+            {
+                inventorySession = System.Guid.NewGuid().ToString("N");
+                bridge = networkManager.GetComponent<APIBridge>();
+            }
+
+            submitted = inventory.value;
+            acknowledged = null;
+            pendingSince = Time.unscaledTime;
+            predicted = JsonUtility.FromJson<SlotState>(submitted);
+            bridge.SyncSlots(inventorySession, predicted, ConfirmInventory);
+        }
+
+        private void ConfirmInventory(string session, SlotState saved)
+        {
+            if (!this || session != inventorySession || submitted != inventory.value)
+                return;
+
+            if (saved == null)
+            {
+                if (float.IsPositiveInfinity(pendingSince))
+                    pendingSince = Time.unscaledTime;
+                return;
+            }
+
+            if (saved.revision == predicted.revision)
+            {
+                acknowledged = saved;
+                pendingSince = float.PositiveInfinity;
+            }
+        }
+
+        public void ToggleFlashlight()
+        {
+            if (!isOwner || !IsSpawned(false))
+                return;
+
+            if (isServer)
+                flashlightOn.value = !flashlightOn.value && flashlight.Charge > 0f;
+            else
+                ToggleFlashlightServer();
+        }
+
+        [ServerRpc(requireOwnership: true)]
+        private void ToggleFlashlightServer() => flashlightOn.value = !flashlightOn.value && flashlight.Charge > 0f;
+
+        private void LateUpdate()
+        {
+            if (!IsSpawned(false) || isOwner)
+                return;
+
+            flashlight.SetPower(flashlightOn.value);
+            if (flashlightOn.value)
+            {
+                float angle = isServer ? pitch : flashlightPitch.value;
+                flashlight.Aim(transform.position + Vector3.up * LocalPlayerView.DefaultEyeHeight,
+                    transform.rotation * Quaternion.Euler(angle, 0f, 0f));
+            }
         }
 
         private void FixedUpdate()
@@ -123,25 +210,52 @@ namespace Kursacz.Netcode
             if (Time.unscaledTime - lastInputTime > 0.35f)
             {
                 move = Vector2.zero;
-                jump = use = drop = false;
+                cancelUse = true;
+                useHeld = false;
+                attack = jump = use = drop = false;
             }
 
             motor.Simulate(move, yaw, sprint, jump, Time.fixedDeltaTime);
             carry.SetAim(transform.position + Vector3.up * LocalPlayerView.DefaultEyeHeight,
                 Quaternion.Euler(pitch, yaw, 0f) * Vector3.forward);
-            if (drop)
-                carry.DropEquipment();
-            else if (use)
-                carry.Toggle();
+            if (pendingSlot >= 0)
+            {
+                carry.SelectSlot(pendingSlot);
+                pendingSlot = -1;
+            }
+
+            if (drop || cancelUse)
+            {
+                carry.CancelUse();
+                if (drop)
+                    carry.DropEquipment();
+            }
+            else
+                carry.Interact(use, useHeld, Time.fixedDeltaTime);
+
+            carry.TickSwing(attack && !drop && !cancelUse);
+            cancelUse = false;
+            swapProgress.value = carry.SwapProgress;
+            if (flashlightOn.value)
+            {
+                carry.DrainLight(Time.fixedDeltaTime);
+                if (flashlight.Charge <= 0f)
+                    flashlightOn.value = false;
+            }
 
             speed.value = motor.AnimationSpeed;
             grounded.value = capsule.isGrounded;
             armed.value = carry.HasEquipment;
-            jump = use = drop = false;
+            PublishInventory();
+            if (flashlightOn.value)
+                flashlightPitch.value = pitch;
+            attack = jump = use = drop = false;
         }
 
         private void Update()
         {
+            if (IsSpawned(false))
+                SyncLocalInventory();
             if (IsSpawned(false) && !isServer)
             {
                 motor.AnimationSpeed = speed.value;
@@ -152,7 +266,22 @@ namespace Kursacz.Netcode
         protected override void OnDespawned(bool asServer)
         {
             if (asServer)
+            {
                 carry.Drop();
+                flashlight.Exchange(100f);
+                flashlightOn.value = false;
+                swapProgress.value = 0f;
+                publishedRevision = pendingSlot = -1;
+            }
+            if (!asServer && bridge && inventorySession != null)
+            {
+                bridge.EndSlots(inventorySession);
+                inventorySession = submitted = null;
+                predicted = null;
+                acknowledged = null;
+                pendingSince = float.PositiveInfinity;
+            }
+            flashlight.SetPower(false);
             base.OnDespawned(asServer);
         }
     }

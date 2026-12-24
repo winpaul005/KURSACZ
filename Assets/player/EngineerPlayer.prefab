@@ -1001,6 +1001,9 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: 62f59b4dd8b9711439df76e7b9b944df, type: 3}
       insertIndex: -1
       addedObject: {fileID: 3471030281608913672}
+    - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: 62f59b4dd8b9711439df76e7b9b944df, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 3471030281608913673}
   m_SourcePrefab: {fileID: 100100000, guid: 62f59b4dd8b9711439df76e7b9b944df, type: 3}
 --- !u!1 &2231539079297195711 stripped
 GameObject:
@@ -1059,3 +1062,18 @@ MonoBehaviour:
   maxMass: 12
   reach: 2.5
   holdDistance: 1.4
+--- !u!114 &3471030281608913673
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 2231539079297195711}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 870a2b3c18ea46bba10a1832fc84ee59, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  range: 22
+  coneAngle: 48
+  intensity: 120000

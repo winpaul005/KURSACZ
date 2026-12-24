@@ -14,7 +14,7 @@ namespace Kursacz.Player
         [SerializeField] private Vector3 idleHandAngles = new Vector3(-11.335f, -96.471f, 107.427f);
         [SerializeField] private Vector3 viewOffset = new Vector3(0.18f, -0.13f, 0.49f);
         // The jaws point along local -Z. Face them along camera +Z while keeping Y upright.
-        private static readonly Quaternion ViewRotation = Quaternion.AngleAxis(180f, Vector3.up);
+        [SerializeField] private Vector3 viewAngles = new Vector3(0f, 180f, 0f);
 
         private static readonly int Speed = Animator.StringToHash("Speed");
         private Animator animator;
@@ -25,12 +25,42 @@ namespace Kursacz.Player
         private Transform originalParent;
         private Vector3 originalScale;
         private GameObject preview;
+        [SerializeField] private bool isWrench;
+        public bool IsWrench => isWrench;
+        internal const float ImpactTime = 0.14f;
+        internal const float SwingDuration = ImpactTime + 0.5f;
+        private double swingStart = double.NegativeInfinity;
+
+        internal void PlaySwing()
+        {
+            if (isWrench && preview && preview.activeSelf)
+                swingStart = Time.timeAsDouble;
+        }
         private PlayerCarry owner;
         private bool previousVisibility;
         private bool keepRoot;
         private bool wasKinematic;
 
         public PlayerCarry Holder => owner;
+        public bool Stored { get; private set; }
+
+        public void SetStored(bool stored)
+        {
+            if (Stored == stored)
+                return;
+
+            Stored = stored;
+            swingStart = double.NegativeInfinity;
+            if (preview)
+                preview.transform.SetLocalPositionAndRotation(-grip, Quaternion.identity);
+            mesh.forceRenderingOff = stored || previousVisibility;
+            if (preview)
+                preview.SetActive(false);
+            if (!stored)
+            {
+                UpdateGrip();
+            }
+        }
 
         private void Awake()
         {
@@ -56,7 +86,6 @@ namespace Kursacz.Player
             }
             body.isKinematic = true;
             shape.enabled = false;
-            socket.localPosition = handOffset;
             UpdateGrip();
             if (!keepRoot)
             {
@@ -67,12 +96,29 @@ namespace Kursacz.Player
 
         private void LateUpdate()
         {
-            if (owner)
+            if (owner && !Stored)
                 UpdateGrip();
+
+            if (!preview || !preview.activeSelf || double.IsNegativeInfinity(swingStart))
+                return;
+
+            float t = (float)(Time.timeAsDouble - swingStart);
+            float amount = t < ImpactTime
+                ? Mathf.SmoothStep(0f, 1f, t / ImpactTime)
+                : Mathf.SmoothStep(1f, 0f, (t - ImpactTime - 0.035f) / 0.36f);
+
+            // Rotate around the grip in camera space, independent of the mesh axes.
+            Quaternion basis = Quaternion.Euler(viewAngles);
+            Quaternion delta = Quaternion.Inverse(basis) * Quaternion.Euler(82f * amount, 0f, 24f * amount) * basis;
+            Vector3 thrust = Quaternion.Inverse(basis) * new Vector3(-0.09f, 0.055f, 0.13f) * amount;
+            preview.transform.SetLocalPositionAndRotation(thrust - delta * grip, delta);
+            if (t >= ImpactTime && amount <= 0f)
+                swingStart = double.NegativeInfinity;
         }
 
         private void UpdateGrip()
         {
+            handSocket.localPosition = handOffset;
             float weight = Mathf.InverseLerp(0f, 0.5f, animator.GetFloat(Speed));
             handSocket.localRotation = Quaternion.Slerp(
                 Quaternion.Euler(idleHandAngles), Quaternion.Euler(handAngles), weight);
@@ -84,8 +130,11 @@ namespace Kursacz.Player
 
         public void SetView(Transform socket, bool firstPerson)
         {
+            if (Stored)
+                return;
+
             if (firstPerson)
-                socket.SetLocalPositionAndRotation(viewOffset, ViewRotation);
+                socket.SetLocalPositionAndRotation(viewOffset, Quaternion.Euler(viewAngles));
 
             if (firstPerson && !preview)
             {
@@ -106,6 +155,8 @@ namespace Kursacz.Player
 
         public void Unequip(Vector3 position, Quaternion rotation)
         {
+            Stored = false;
+            swingStart = double.NegativeInfinity;
             owner = null;
             animator = null;
             handSocket = null;
@@ -134,7 +185,7 @@ namespace Kursacz.Player
         private void OnDisable()
         {
             if (owner)
-                owner.Drop();
+                owner.ReleaseItem(this);
         }
     }
 }

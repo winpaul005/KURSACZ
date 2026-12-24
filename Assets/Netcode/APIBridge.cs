@@ -1,4 +1,6 @@
 using UnityEngine.Networking;
+using System.Collections.Generic;
+using Kursacz.Player;
 using UnityEngine;
 using System.Collections;
 using System;
@@ -28,11 +30,98 @@ public class APIBridge : MonoBehaviour
     public string GetRefreshToken() => _refreshToken; 
     private string _refreshToken;
 
-    // Start is called once before the first execution of Update after the MonoBehaviour is created
-    void Start()
+    private sealed class SlotUpload
     {
-        
+        public SlotState Latest;
+        public Action<string, SlotState> Confirm;
+        public bool Closed;
     }
+
+    private readonly Dictionary<string, SlotUpload> sessions = new();
+
+    public void SyncSlots(string session, SlotState state, Action<string, SlotState> confirm)
+    {
+        if (sessions.TryGetValue(session, out var current))
+        {
+            current.Latest = state;
+            return;
+        }
+
+        var upload = new SlotUpload { Latest = state, Confirm = confirm };
+        sessions.Add(session, upload);
+        StartCoroutine(UploadSlots(session, upload));
+    }
+
+    public void EndSlots(string session)
+    {
+        if (sessions.TryGetValue(session, out var upload))
+            upload.Closed = true;
+    }
+
+    // Serialize writes per spawn and renew the temporary record during idle periods.
+    private IEnumerator UploadSlots(string session, SlotUpload upload)
+    {
+        string endpoint = url.TrimEnd('/') + "/inventory/sessions/" + session;
+        int failures = 0;
+        while (true)
+        {
+            bool closing = upload.Closed;
+            var state = upload.Latest;
+            using var request = new UnityWebRequest(endpoint, closing ? "DELETE" : "PUT");
+            request.downloadHandler = new DownloadHandlerBuffer();
+            if (!closing)
+            {
+                request.uploadHandler = new UploadHandlerRaw(System.Text.Encoding.UTF8.GetBytes(JsonUtility.ToJson(state)));
+                request.SetRequestHeader("Content-Type", "application/json");
+            }
+            request.timeout = 5;
+            request.SetRequestHeader("Authorization", "Bearer " + _jwtToken);
+            yield return request.SendWebRequest();
+
+            if (request.result == UnityWebRequest.Result.Success)
+            {
+                if (closing)
+                    break;
+
+                failures = 0;
+                SlotState saved = null;
+                try
+                {
+                    saved = JsonUtility.FromJson<SlotState>(request.downloadHandler.text);
+                }
+                catch (ArgumentException)
+                {
+                    // A proxy can return an HTML page with status 200.
+                }
+                if (saved?.slots == null || saved.slots.Length != PlayerCarry.Capacity ||
+                    saved.selected != state.selected || saved.revision != state.revision)
+                {
+                    upload.Confirm(session, null);
+                    yield return new WaitForSecondsRealtime(2f);
+                    continue;
+                }
+
+                upload.Confirm(session, saved);
+                float renew = Time.unscaledTime + 30f;
+                while (!upload.Closed && upload.Latest == state && Time.unscaledTime < renew)
+                    yield return null;
+                continue;
+            }
+
+            failures++;
+            if (closing && failures >= 3)
+                break;
+            if (!closing)
+                upload.Confirm(session, null);
+
+            if (request.responseCode == 401 && !string.IsNullOrEmpty(_refreshToken) && failures % 3 == 1)
+                yield return updateJwt(null);
+            else
+                yield return new WaitForSecondsRealtime(Mathf.Min(8, failures * 2));
+        }
+        sessions.Remove(session);
+    }
+
     public IEnumerator authHttp(AuthDTO _auth, Action<string> onComplete)
     {
         using var request = UnityWebRequest.Post(url.TrimEnd('/') + "/auth",JsonUtility.ToJson(_auth), "application/json");
@@ -64,50 +153,6 @@ public class APIBridge : MonoBehaviour
             onComplete("Username already taken.");
         else
             onComplete("Registration failed. Check your details or server connection.");
-    }
-
-    [Serializable]
-    private class LootRequest
-    {
-        public int box;
-        public string ticket;
-    }
-
-    [Serializable]
-    public class LootReward
-    {
-        public int id;
-        public string name;
-        public int quantity;
-    }
-
-    public IEnumerator OpenLootbox(int box, string ticket, Action<LootReward, string> onComplete)
-    {
-        var body = JsonUtility.ToJson(new LootRequest { box = box, ticket = ticket });
-        for (int attempt = 0; attempt < 2; attempt++)
-        {
-            using var request = UnityWebRequest.Post(url.TrimEnd('/') + "/inventory/lootbox", body, "application/json");
-            request.timeout = 10;
-            request.SetRequestHeader("Authorization", "Bearer " + _jwtToken);
-            yield return request.SendWebRequest();
-
-            if (request.responseCode == 401 && attempt == 0 && !string.IsNullOrEmpty(_refreshToken))
-            {
-                yield return updateJwt(null);
-                continue;
-            }
-            if (request.result == UnityWebRequest.Result.Success)
-            {
-                var prize = JsonUtility.FromJson<LootReward>(request.downloadHandler.text);
-                if (prize != null && !string.IsNullOrEmpty(prize.name) && prize.quantity > 0)
-                {
-                    onComplete(prize, "");
-                    yield break;
-                }
-            }
-            onComplete(null, request.responseCode == 401 ? "Log in again." : "Could not open box. Retry.");
-            yield break;
-        }
     }
 
     public IEnumerator updateJwt(string passwd)

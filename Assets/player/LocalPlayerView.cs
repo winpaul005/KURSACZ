@@ -33,6 +33,7 @@ namespace Kursacz.Player
         private bool viewHeld;
         private PlayerMotor player;
         private PlayerCarry carry;
+        private PlayerFlashlight flashlight;
         private bool useHeld;
         private bool dropHeld;
         private Transform viewSocket;
@@ -40,6 +41,9 @@ namespace Kursacz.Player
         private Renderer[] body = System.Array.Empty<Renderer>();
         private NetworkPlayer networkPlayer;
         private bool inputWasActive;
+        private SlotState displayedInventory;
+        private int localRevision = -1;
+        private GUIStyle slotStyle;
         private float yaw;
         private float pitch;
         private bool thirdPerson;
@@ -98,6 +102,9 @@ namespace Kursacz.Player
             if (player)
                 SetView(true);
             player = next;
+            displayedInventory = null;
+            localRevision = -1;
+            flashlight = next ? next.GetComponent<PlayerFlashlight>() : null;
             carry = next ? next.GetComponent<PlayerCarry>() : null;
             capsule = next ? next.GetComponent<CharacterController>() : null;
             body = next ? next.GetComponentsInChildren<Renderer>(true) : System.Array.Empty<Renderer>();
@@ -145,6 +152,8 @@ namespace Kursacz.Player
             inputWasActive = inputActive;
 
             Mouse mouse = inputActive ? Mouse.current : null;
+            bool attack = mouse != null && mouse.leftButton.wasPressedThisFrame &&
+                Cursor.lockState == CursorLockMode.Locked;
             if (mouse != null)
             {
                 if (mouse.leftButton.wasPressedThisFrame && Cursor.lockState != CursorLockMode.Locked)
@@ -156,6 +165,14 @@ namespace Kursacz.Player
             }
 
             Keyboard keys = inputActive ? Keyboard.current : null;
+            if (keys != null && keys.fKey.wasPressedThisFrame)
+            {
+                if (networkPlayer)
+                    networkPlayer.ToggleFlashlight();
+                else
+                    flashlight.SetPower(!flashlight.IsOn && flashlight.Charge > 0f);
+            }
+
             bool viewPressed = keys != null && keys.cKey.isPressed;
             bool jumpPressed = keys != null && keys.spaceKey.isPressed;
             if (viewPressed && !viewHeld)
@@ -167,6 +184,17 @@ namespace Kursacz.Player
 
             if (keys != null)
             {
+                int slot = keys.digit1Key.wasPressedThisFrame ? 0 :
+                    keys.digit2Key.wasPressedThisFrame ? 1 :
+                    keys.digit3Key.wasPressedThisFrame ? 2 : -1;
+                if (slot >= 0)
+                {
+                    if (networkPlayer)
+                        networkPlayer.SelectSlot(slot);
+                    else
+                        carry.SelectSlot(slot);
+                }
+
                 movement.x = keys.dKey.ReadValue() - keys.aKey.ReadValue();
                 movement.y = keys.wKey.ReadValue() - keys.sKey.ReadValue();
                 sprint = keys.shiftKey.isPressed;
@@ -174,10 +202,12 @@ namespace Kursacz.Player
 
             bool usePressed = keys != null && keys.eKey.isPressed;
             bool dropPressed = keys != null && keys.gKey.isPressed;
+            if (attack && !dropPressed)
+                carry.PreviewSwing();
             if (networkPlayer)
             {
                 networkPlayer.SubmitInput(movement, yaw, pitch, sprint, jumpPressed && !jumpHeld,
-                    usePressed && !useHeld, dropPressed && !dropHeld);
+                    usePressed && !useHeld, dropPressed && !dropHeld, usePressed, !inputActive, attack);
                 UpdateCameraMotion(Time.deltaTime);
             }
             else
@@ -187,8 +217,16 @@ namespace Kursacz.Player
                 carry.SetAim(EyePosition, LookRotation * Vector3.forward);
                 if (dropPressed && !dropHeld)
                     carry.DropEquipment();
-                else if (usePressed && !useHeld)
-                    carry.Toggle();
+                else
+                    carry.Interact(usePressed && !useHeld, usePressed, Time.deltaTime);
+
+                carry.TickSwing(attack && !dropPressed);
+                if (flashlight.IsOn)
+                {
+                    carry.DrainLight(Time.deltaTime);
+                    if (flashlight.Charge <= 0f)
+                        flashlight.SetPower(false);
+                }
             }
 
             jumpHeld = jumpPressed;
@@ -233,11 +271,68 @@ namespace Kursacz.Player
                 || (multiplayer && !multiplayer.AcceptsInput))
                 return;
 
+            DrawInventory();
             Vector2 center = viewCamera.pixelRect.center;
             center.y = Screen.height - center.y;
 
+            float charge = networkPlayer ? displayedInventory?.flashlight ?? 100f : flashlight.Charge;
+            BatteryHud.Draw(viewCamera, center, charge, networkPlayer ? networkPlayer.SwapProgress : carry.SwapProgress);
             DrawDot(center, 7f, Color.black);
             DrawDot(center, 5f, Color.white);
+        }
+
+        private void DrawInventory()
+        {
+            if (networkPlayer)
+            {
+                if (string.IsNullOrEmpty(networkPlayer.Inventory))
+                    return;
+
+                displayedInventory = networkPlayer.DisplaySlots;
+            }
+            else if (localRevision != carry.Revision)
+            {
+                localRevision = carry.Revision;
+                displayedInventory = new SlotState(carry);
+            }
+
+            if (displayedInventory == null)
+                return;
+
+            slotStyle ??= new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleLeft, fontSize = 14, clipping = TextClipping.Clip
+            };
+            Color previous = GUI.color;
+            float top = Screen.height * 0.5f - 61f;
+            for (int i = 0; i < PlayerCarry.Capacity; i++)
+            {
+                float y = top + i * 42f;
+                bool selected = displayedInventory.selected == i;
+                string item = displayedInventory.slots[i];
+                bool filled = !string.IsNullOrEmpty(item);
+                GUI.color = new Color(0.04f, 0.05f, 0.06f, 0.82f);
+                GUI.DrawTexture(new Rect(16, y, 154, 37), Texture2D.whiteTexture);
+                GUI.color = selected ? new Color(1f, 0.75f, 0.24f) : Color.gray;
+                GUI.DrawTexture(new Rect(16, y, 4, 37), Texture2D.whiteTexture);
+                slotStyle.normal.textColor = GUI.color;
+                GUI.color = Color.white;
+                GUI.Label(new Rect(29, y, 20, 37), (i + 1).ToString(), slotStyle);
+                slotStyle.normal.textColor = filled ? Color.white : Color.gray;
+                string label = item switch
+                {
+                    "pipewrench" => "Ключ",
+                    "EquipableCube" => "Куб",
+                    null or "" => "—",
+                    _ => item
+                };
+                if (displayedInventory.batteries?.Length == PlayerCarry.Capacity && displayedInventory.batteries[i] >= 0)
+                    label = $"Батарея {Mathf.CeilToInt(displayedInventory.batteries[i])}%";
+                GUI.Label(new Rect(51, y, 117, 37), label, slotStyle);
+            }
+            if (networkPlayer && networkPlayer.InventoryPending)
+                GUI.Label(new Rect(16, top + 126, 160, 22), "Синхронизация…");
+            GUI.color = previous;
         }
 
         private static void DrawDot(Vector2 center, float size, Color color)
@@ -254,6 +349,9 @@ namespace Kursacz.Player
 
             Quaternion rotation = LookRotation;
             Vector3 position = EyePosition;
+            if (networkPlayer)
+                flashlight.SetPower(networkPlayer.FlashlightOn);
+            flashlight.Aim(position, rotation);
             if (thirdPerson)
             {
                 Vector3 back = rotation * Vector3.back;

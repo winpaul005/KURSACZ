@@ -8,6 +8,9 @@ namespace Kursacz.Netcode
     public sealed class NetworkProp : NetworkIdentity
     {
         private readonly SyncVar<PlayerID?> holder = new();
+        private readonly SyncVar<bool> stored = new();
+        private readonly SyncVar<float> charge = new(100f);
+        private Battery battery;
         private Rigidbody body;
         private HandItem equipment;
         private PlayerCarry replicaHolder;
@@ -18,6 +21,7 @@ namespace Kursacz.Netcode
         {
             body = GetComponent<Rigidbody>();
             equipment = GetComponent<HandItem>();
+            battery = GetComponent<Battery>();
             transform.GetPositionAndRotation(out startPosition, out startRotation);
             body.isKinematic = true;
         }
@@ -35,6 +39,9 @@ namespace Kursacz.Netcode
 
             if (IsSpawned(true))
             {
+                if (battery)
+                    charge.value = battery.Charge;
+                stored.value = equipment.Stored;
                 holder.value = equipment.Holder
                     ? equipment.Holder.GetComponent<NetworkPlayer>().owner
                     : null;
@@ -43,6 +50,9 @@ namespace Kursacz.Netcode
 
             if (!IsSpawned(false))
                 return;
+
+            if (battery)
+                battery.Charge = charge.value;
 
             PlayerCarry next = null;
             if (holder.value is PlayerID playerId && NetworkPlayer.TryGetPlayer(playerId, out var player)
@@ -58,7 +68,11 @@ namespace Kursacz.Netcode
             }
 
             if (replicaHolder)
-                replicaHolder.UpdateEquipmentView(equipment);
+            {
+                equipment.SetStored(stored.value);
+                if (!stored.value)
+                    replicaHolder.UpdateEquipmentView(equipment);
+            }
         }
 
         private void ClearReplica()
@@ -71,8 +85,10 @@ namespace Kursacz.Netcode
         protected override void OnDespawned()
         {
             ClearReplica();
+            if (battery)
+                battery.Charge = 100f;
             if (equipment && equipment.Holder)
-                equipment.Holder.Drop();
+                equipment.Holder.ReleaseItem(equipment);
             body.isKinematic = true;
             body.position = startPosition;
             body.rotation = startRotation;

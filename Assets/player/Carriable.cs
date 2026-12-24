@@ -27,7 +27,12 @@ namespace Kursacz.Player
 
         private void OnDisable()
         {
-            if (holder)
+            if (!holder)
+                return;
+
+            if (TryGetComponent(out HandItem equipment))
+                holder.ReleaseItem(equipment);
+            else
                 holder.Drop();
         }
     }
