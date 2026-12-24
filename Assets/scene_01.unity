@@ -1005,7 +1005,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 266a7ff3f6109f445b9f834b0f2a02f9, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::APIBridge
-  url: http://127.0.0.1:8081
+  url: http://127.0.0.1:8082
 --- !u!114 &826315315
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1077,17 +1077,11 @@ MonoBehaviour:
   m_GameObject: {fileID: 826315313}
   m_Enabled: 1
   m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: fc64ff707d914a64e95f2ac0bf554c09, type: 3}
+  m_Script: {fileID: 11500000, guid: 332e746c3c3253246aacad4d5559f1fb, type: 3}
   m_Name: 
-  m_EditorClassIdentifier: PurrNet.Runtime::PurrNet.Transports.UDPTransport
-  _automaticCloudSetups:
-    _adaptToEdgegap: 1
-  _serverPort: 5000
-  _maxConnections: 8
-  _address: 127.0.0.1
+  m_EditorClassIdentifier: PurrNet.Runtime::PurrNet.Transports.PurrTransport
+  _masterServer: http://127.0.0.1:8082/lobbies/relay/
   _timeoutInSeconds: 5
-  _useNativeSockets: 1
-  _threadedSockets: 1
   _networkSimulation:
     includeInBuild: 0
     simulateLatency: 0

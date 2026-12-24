@@ -83,6 +83,38 @@ namespace Kursacz.Netcode
             lastInputTime = Time.unscaledTime;
         }
 
+        public void RequestLootbox(int box)
+        {
+            if (!isOwner || !IsSpawned(false))
+                return;
+            if (isServer)
+                CheckLootbox(box);
+            else
+                RequestLootboxServer(box);
+        }
+
+        [ServerRpc]
+        private void RequestLootboxServer(int box)
+        {
+            CheckLootbox(box);
+        }
+
+        private void CheckLootbox(int box)
+        {
+            var lobby = networkManager.GetComponent<NetworkProcessor>();
+            bool allowed = lobby.IsNearLootbox(box, transform.position);
+            if (isOwner)
+                lobby.OnLootboxChecked(box, allowed);
+            else if (owner.HasValue)
+                LootboxCheckedTarget(owner.Value, box, allowed);
+        }
+
+        [TargetRpc]
+        private void LootboxCheckedTarget(PlayerID target, int box, bool allowed)
+        {
+            networkManager.GetComponent<NetworkProcessor>().OnLootboxChecked(box, allowed);
+        }
+
         private void FixedUpdate()
         {
             if (!IsSpawned(true))
