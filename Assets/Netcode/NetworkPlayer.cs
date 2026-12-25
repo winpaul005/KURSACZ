@@ -13,6 +13,17 @@ namespace Kursacz.Netcode
         private readonly SyncVar<bool> flashlightOn = new();
         private readonly SyncVar<float> flashlightPitch = new(sendIntervalInSeconds: 0.05f);
         private PlayerFlashlight flashlight;
+        [System.Serializable]
+        private sealed class TelemetrySnapshot
+        {
+            public int revision;
+            public PlayerStats stats = new();
+        }
+
+        private TelemetrySnapshot telemetry;
+        private string telemetrySession;
+        private float nextReport;
+        private APIBridge hostBridge;
         private readonly SyncVar<string> inventory = new("");
         private string submitted;
         private SlotState acknowledged;
@@ -57,6 +68,40 @@ namespace Kursacz.Netcode
             carry = GetComponent<PlayerCarry>();
             capsule = GetComponent<CharacterController>();
             yaw = transform.eulerAngles.y;
+        }
+
+        protected override void OnSpawned(bool asServer)
+        {
+            base.OnSpawned(asServer);
+            if (!asServer)
+                return;
+            telemetry = new TelemetrySnapshot();
+            telemetrySession = System.Guid.NewGuid().ToString("N");
+            motor.Stats = carry.Stats = telemetry.stats;
+            nextReport = Time.unscaledTime;
+        }
+
+        private void ReportTelemetry()
+        {
+            if (!owner.HasValue)
+                return;
+            telemetry.revision++;
+            string json = JsonUtility.ToJson(telemetry);
+            if (isOwner)
+            {
+                hostBridge = networkManager.GetComponent<APIBridge>();
+                hostBridge.SendTelemetry(telemetrySession, json);
+            }
+            else
+                ReportToOwner(owner.Value, telemetrySession, json);
+            nextReport = Time.unscaledTime + 5f;
+        }
+
+        [TargetRpc]
+        private void ReportToOwner(PlayerID target, string session, string json)
+        {
+            if (isOwner)
+                networkManager.GetComponent<APIBridge>().SendTelemetry(session, json);
         }
 
         public void SubmitInput(Vector2 movement, float lookYaw, float lookPitch, bool run,
@@ -180,13 +225,20 @@ namespace Kursacz.Netcode
                 return;
 
             if (isServer)
-                flashlightOn.value = !flashlightOn.value && flashlight.Charge > 0f;
+                ApplyFlashlightToggle();
             else
                 ToggleFlashlightServer();
         }
 
         [ServerRpc(requireOwnership: true)]
-        private void ToggleFlashlightServer() => flashlightOn.value = !flashlightOn.value && flashlight.Charge > 0f;
+        private void ToggleFlashlightServer() => ApplyFlashlightToggle();
+
+        private void ApplyFlashlightToggle()
+        {
+            flashlightOn.value = !flashlightOn.value && flashlight.Charge > 0f;
+            if (flashlightOn.value && telemetry != null)
+                telemetry.stats.flashlightActivations++;
+        }
 
         private void LateUpdate()
         {
@@ -238,7 +290,10 @@ namespace Kursacz.Netcode
             swapProgress.value = carry.SwapProgress;
             if (flashlightOn.value)
             {
+                float before = flashlight.Charge;
                 carry.DrainLight(Time.fixedDeltaTime);
+                telemetry.stats.flashlightSeconds += Time.fixedDeltaTime;
+                telemetry.stats.chargeUsed += before - flashlight.Charge;
                 if (flashlight.Charge <= 0f)
                     flashlightOn.value = false;
             }
@@ -247,6 +302,8 @@ namespace Kursacz.Netcode
             grounded.value = capsule.isGrounded;
             armed.value = carry.HasEquipment;
             PublishInventory();
+            if (Time.unscaledTime >= nextReport)
+                ReportTelemetry();
             if (flashlightOn.value)
                 flashlightPitch.value = pitch;
             attack = jump = use = drop = false;
@@ -267,6 +324,14 @@ namespace Kursacz.Netcode
         {
             if (asServer)
             {
+                if (hostBridge && telemetry != null)
+                {
+                    telemetry.revision++;
+                    hostBridge.SendTelemetry(telemetrySession, JsonUtility.ToJson(telemetry));
+                }
+                hostBridge = null;
+                telemetry = null;
+                motor.Stats = carry.Stats = null;
                 carry.Drop();
                 flashlight.Exchange(100f);
                 flashlightOn.value = false;

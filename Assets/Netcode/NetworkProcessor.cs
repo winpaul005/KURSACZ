@@ -1,5 +1,6 @@
 using PurrNet;
 using PurrNet.Transports;
+using MoonSharp.Interpreter;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -22,6 +23,14 @@ namespace Kursacz.Netcode
         private string passwdUI = "";
         private bool showMenu = true;
         private bool wasRunning;
+        private string unlockMessage;
+        private float unlockUntil;
+        private GUIStyle unlockStyle;
+        private Script newsScript;
+        private DynValue nextHeadline;
+        private string headline;
+        private float nextNewsTime;
+        private GUIStyle newsStyle;
 
         private void Awake()
         {
@@ -31,6 +40,41 @@ namespace Kursacz.Netcode
             Application.runInBackground = true;
         }
 
+        private void Start()
+        {
+            var source = Resources.Load<TextAsset>("Kursacz/News.lua");
+            if (!source)
+                return;
+
+            try
+            {
+                newsScript = new Script(CoreModules.Math);
+                nextHeadline = newsScript.DoString(source.text, codeFriendlyName: "News.lua");
+                if (nextHeadline.Type != DataType.Function)
+                    nextHeadline = null;
+            }
+            catch (InterpreterException error)
+            {
+                Debug.LogWarning(error.Message);
+            }
+        }
+
+        private void UpdateNews()
+        {
+            if (nextHeadline == null || Time.unscaledTime < nextNewsTime)
+                return;
+            try
+            {
+                headline = newsScript.Call(nextHeadline).String;
+                nextNewsTime = Time.unscaledTime + 12f;
+            }
+            catch (InterpreterException error)
+            {
+                nextHeadline = null;
+                Debug.LogWarning(error.Message);
+            }
+        }
+
         private bool Running => manager.clientState != ConnectionState.Disconnected
             || manager.serverState != ConnectionState.Disconnected;
 
@@ -38,6 +82,14 @@ namespace Kursacz.Netcode
 
         private void Update()
         {
+            if (!apiBridge.isLoggedIn())
+                unlockMessage = null;
+            else if (Time.unscaledTime >= unlockUntil && apiBridge.TryGetUnlock(out var message))
+            {
+                unlockMessage = message;
+                unlockUntil = Time.unscaledTime + 5f;
+            }
+
             if (wasRunning && !Running)
             {
                 showMenu = true;
@@ -57,6 +109,7 @@ namespace Kursacz.Netcode
 
             if (showMenu || !NetworkPlayer.TryGetLocal(out _))
             {
+                UpdateNews();
                 Cursor.lockState = CursorLockMode.None;
                 Cursor.visible = true;
             }
@@ -64,6 +117,13 @@ namespace Kursacz.Netcode
 
         private void OnGUI()
         {
+            if (unlockMessage != null && Time.unscaledTime < unlockUntil)
+            {
+                unlockStyle ??= new GUIStyle(GUI.skin.box) { wordWrap = true, alignment = TextAnchor.MiddleCenter };
+                float width = Mathf.Min(340f, Screen.width - 32f);
+                GUI.Box(new Rect((Screen.width - width) / 2f, 16, width, 76),
+                    "Achievement unlocked\n" + unlockMessage, unlockStyle);
+            }
             if (!showMenu && NetworkPlayer.TryGetLocal(out var player) && player)
             {
                 return;
@@ -136,6 +196,11 @@ namespace Kursacz.Netcode
                 GUI.enabled = true;
             }
             GUILayout.EndArea();
+            if (!string.IsNullOrEmpty(headline))
+            {
+                newsStyle ??= new GUIStyle(GUI.skin.box) { wordWrap = true, alignment = TextAnchor.MiddleLeft };
+                GUI.Box(new Rect(16, 264, 300, 70), "NEWS  •  " + headline, newsStyle);
+            }
         }
 
         private void EnterLobby(bool host)

@@ -1,0 +1,16 @@
+local headlines = {
+    "Night shift: a spare battery is worth its weight in daylight.",
+    "Workshop report: the wrench has won another argument with a crate.",
+    "Field notes: hold E to swap a battery. Tap E to pick it up.",
+    "Local record: one engineer jumped 25 times and earned Moon Boots."
+}
+
+local previous = 0
+return function()
+    local index = math.random(1, #headlines)
+    if index == previous then
+        index = index % #headlines + 1
+    end
+    previous = index
+    return headlines[index]
+end

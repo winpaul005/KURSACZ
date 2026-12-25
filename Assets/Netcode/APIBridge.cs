@@ -24,7 +24,7 @@ public class APIBridge : MonoBehaviour
 {
     public bool isLoggedIn() =>_isLoggedIn;
     private bool _isLoggedIn = false;
-    public string url = "http://127.0.0.1:8082";
+    public string url = "http://127.0.0.1:8082/api";
     public string GetJWTToken() => _jwtToken; 
     private string _jwtToken;
     public string GetRefreshToken() => _refreshToken; 
@@ -38,6 +38,123 @@ public class APIBridge : MonoBehaviour
     }
 
     private readonly Dictionary<string, SlotUpload> sessions = new();
+    private readonly Dictionary<string, string> reports = new();
+    private bool refreshing;
+    private int loginGeneration;
+
+    [Serializable]
+    private sealed class Achievement
+    {
+        public string title;
+        public string description;
+        public bool unlocked;
+    }
+
+    [Serializable]
+    private sealed class AchievementList
+    {
+        public Achievement[] items;
+    }
+
+    private readonly HashSet<string> unlocked = new();
+    private readonly Queue<string> notifications = new();
+    private bool achievementsLoaded;
+    private bool checkingAchievements;
+    private bool checkAgain;
+
+    public bool TryGetUnlock(out string message) => notifications.TryDequeue(out message);
+
+    private void CheckAchievements()
+    {
+        if (checkingAchievements)
+        {
+            checkAgain = true;
+            return;
+        }
+        checkingAchievements = true;
+        StartCoroutine(ReadAchievements(loginGeneration));
+    }
+
+    private IEnumerator ReadAchievements(int generation)
+    {
+        do
+        {
+            checkAgain = false;
+            using var request = UnityWebRequest.Get(url.TrimEnd('/') + "/achievements");
+            request.timeout = 6;
+            request.SetRequestHeader("Authorization", "Bearer " + _jwtToken);
+            yield return request.SendWebRequest();
+            if (generation != loginGeneration)
+                yield break;
+            if (request.result != UnityWebRequest.Result.Success)
+                continue;
+
+            AchievementList list;
+            try
+            {
+                // JsonUtility expects an object around the API's top-level array.
+                list = JsonUtility.FromJson<AchievementList>("{\"items\":" + request.downloadHandler.text + "}");
+            }
+            catch (ArgumentException)
+            {
+                continue;
+            }
+            if (list?.items == null || list.items.Length == 0)
+                continue;
+            foreach (var item in list.items)
+            {
+                if (item != null && item.unlocked && !string.IsNullOrEmpty(item.title) &&
+                    unlocked.Add(item.title) && achievementsLoaded)
+                    notifications.Enqueue(item.title + "\n" + item.description);
+            }
+            achievementsLoaded = true;
+        } while (checkAgain);
+        checkingAchievements = false;
+    }
+
+    public void SendTelemetry(string session, string json)
+    {
+        if (!_isLoggedIn)
+            return;
+        bool pending = reports.ContainsKey(session);
+        reports[session] = json;
+        if (!pending)
+            StartCoroutine(UploadTelemetry(session, loginGeneration));
+    }
+
+    private IEnumerator UploadTelemetry(string session, int generation)
+    {
+        string endpoint = url.TrimEnd('/') + "/telemetry/sessions/" + session;
+        int failures = 0;
+        while (generation == loginGeneration && reports.TryGetValue(session, out string json))
+        {
+            using var request = new UnityWebRequest(endpoint, "PUT");
+            request.uploadHandler = new UploadHandlerRaw(System.Text.Encoding.UTF8.GetBytes(json));
+            request.SetRequestHeader("Content-Type", "application/json");
+            request.SetRequestHeader("Authorization", "Bearer " + _jwtToken);
+            request.timeout = 5;
+            yield return request.SendWebRequest();
+            if (generation != loginGeneration)
+                yield break;
+
+            if (request.result == UnityWebRequest.Result.Success)
+            {
+                CheckAchievements();
+                if (reports[session] == json)
+                    break;
+                failures = 0;
+                continue;
+            }
+            if (++failures >= 3)
+                break;
+            if (request.responseCode == 401 && !string.IsNullOrEmpty(_refreshToken))
+                yield return updateJwt(null);
+            else
+                yield return new WaitForSecondsRealtime(failures * 2f);
+        }
+        if (generation == loginGeneration)
+            reports.Remove(session);
+    }
 
     public void SyncSlots(string session, SlotState state, Action<string, SlotState> confirm)
     {
@@ -137,6 +254,8 @@ public class APIBridge : MonoBehaviour
         _jwtToken = keys.accessToken ?? keys.jwtToken;
         _refreshToken = keys.refreshToken;
         _isLoggedIn = !string.IsNullOrEmpty(_jwtToken);
+        if (_isLoggedIn)
+            CheckAchievements();
         onComplete(_isLoggedIn ? "" : "Login returned no access token.");
     }
 
@@ -157,11 +276,22 @@ public class APIBridge : MonoBehaviour
 
     public IEnumerator updateJwt(string passwd)
     {
+        if (refreshing)
+        {
+            while (refreshing)
+                yield return null;
+            yield break;
+        }
+        int generation = loginGeneration;
         var body = JsonUtility.ToJson(new kysDTO { refreshToken = _refreshToken });
         using var request = UnityWebRequest.Post(url.TrimEnd('/') + "/auth/refresh", body, "application/json");
         request.timeout = 10;
 
+        refreshing = true;
         yield return request.SendWebRequest();
+        refreshing = false;
+        if (generation != loginGeneration)
+            yield break;
 
         if (request.result != UnityWebRequest.Result.Success)
         {
@@ -227,6 +357,11 @@ public class APIBridge : MonoBehaviour
 
     public void Logout()
     {
+        loginGeneration++;
+        reports.Clear();
+        unlocked.Clear();
+        notifications.Clear();
+        achievementsLoaded = checkingAchievements = checkAgain = false;
         _isLoggedIn = false;
         _jwtToken = "";
         _refreshToken = "";

@@ -15,6 +15,7 @@ namespace Kursacz.Player
         private Transform handSocket;
         private Transform viewSocket;
         public const int Capacity = 3;
+        internal PlayerStats Stats { get; set; }
         private readonly HandItem[] slots = new HandItem[Capacity];
         public int Selected { get; private set; }
         public int Revision { get; private set; }
@@ -83,6 +84,8 @@ namespace Kursacz.Player
                 {
                     float impulse = Mathf.Min(strikeImpulse, body.mass * 5f);
                     body.AddForceAtPosition(direction * impulse, point, ForceMode.Impulse);
+                    if (Stats != null)
+                        Stats.wrenchHits++;
                 }
             }
 
@@ -90,6 +93,8 @@ namespace Kursacz.Player
                 return;
 
             swinging = Equipped;
+            if (Stats != null)
+                Stats.wrenchSwings++;
             impactAt = now + HandItem.ImpactTime;
             nextSwing = now + HandItem.SwingDuration;
         }
@@ -130,6 +135,8 @@ namespace Kursacz.Player
                 if (held)
                 {
                     ReleaseCarried();
+                    if (Stats != null)
+                        Stats.drops++;
                     return;
                 }
 
@@ -178,6 +185,15 @@ namespace Kursacz.Player
             var battery = pending;
             CancelUse();
             battery.Charge = flashlight.Exchange(battery.Charge);
+            if (Stats != null)
+            {
+                Stats.batterySwaps++;
+                if (flashlight.Charge > battery.Charge)
+                {
+                    Stats.flashlightCharges++;
+                    Stats.chargeGained += flashlight.Charge - battery.Charge;
+                }
+            }
             if (fromHand)
                 ReleaseItem(battery.Item);
             else
@@ -227,7 +243,11 @@ namespace Kursacz.Player
             if (!body.TryGetComponent(out HandItem equipment))
             {
                 if (!Equipped && item.TryClaim(this))
+                {
                     held = item;
+                    if (Stats != null)
+                        Stats.pickups++;
+                }
                 return;
             }
 
@@ -238,6 +258,8 @@ namespace Kursacz.Player
             if (Equipped)
                 Equipped.SetStored(true);
             slots[index] = equipment;
+            if (Stats != null)
+                Stats.pickups++;
             Selected = index;
             equipment.Equip(this, handSocket);
             UpdateEquipmentView(equipment);
@@ -263,6 +285,8 @@ namespace Kursacz.Player
                 UpdateEquipmentView(Equipped);
             }
             SetArmed(Equipped);
+            if (Stats != null)
+                Stats.slotChanges++;
             Revision++;
         }
 
@@ -295,7 +319,11 @@ namespace Kursacz.Player
         public void DropEquipment()
         {
             if (Equipped)
+            {
                 ReleaseItem(Equipped);
+                if (Stats != null)
+                    Stats.drops++;
+            }
         }
 
         public void ReleaseItem(HandItem item, float spread = 0f)

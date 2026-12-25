@@ -15,6 +15,7 @@ namespace Kursacz.Player
         private CharacterController capsule;
         private Animator animator;
         private float verticalSpeed;
+        internal PlayerStats Stats { get; set; }
 
         public float WalkSpeed => walkSpeed;
         public float RunSpeed => runSpeed;
@@ -41,7 +42,11 @@ namespace Kursacz.Player
             Vector3 velocity = direction * (sprint ? runSpeed : walkSpeed);
 
             if (capsule.isGrounded && verticalSpeed <= 0f)
+            {
                 verticalSpeed = jump ? Mathf.Sqrt(2f * gravity * jumpHeight) : -2f;
+                if (Stats != null && verticalSpeed > 0f)
+                    Stats.jumps++;
+            }
 
             velocity.y = verticalSpeed - 0.5f * gravity * deltaTime;
             verticalSpeed -= gravity * deltaTime;
@@ -51,6 +56,18 @@ namespace Kursacz.Player
 
             Vector3 actual = capsule.velocity;
             float horizontalSpeed = new Vector2(actual.x, actual.z).magnitude;
+            if (Stats != null)
+            {
+                Stats.playSeconds += deltaTime;
+                if (!capsule.isGrounded)
+                    Stats.airSeconds += deltaTime;
+                float distance = horizontalSpeed * deltaTime;
+                Stats.distanceMeters += distance;
+                if (sprint)
+                    Stats.sprintMeters += distance;
+                else
+                    Stats.walkMeters += distance;
+            }
             float scale = sprint ? 1f : 0.5f;
             float speed = scale * Mathf.InverseLerp(0f, sprint ? runSpeed : walkSpeed, horizontalSpeed);
             animator.SetFloat(Speed, speed, 0.09f, deltaTime);
