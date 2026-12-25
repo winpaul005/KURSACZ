@@ -12,6 +12,11 @@ namespace Kursacz.Netcode
         private NetworkManager manager;
         private PurrTransport relay;
         private APIBridge apiBridge;
+        private const string BackendPreference = "Kursacz.BackendUrl";
+        private const string LocalBackend = "http://127.0.0.1:8082/api";
+        private bool editingBackend;
+        private string backendInput;
+        private string backendError;
         private string roomName = "";
         private bool accountBusy;
         private string accountStatus = "";
@@ -37,7 +42,61 @@ namespace Kursacz.Netcode
             manager = GetComponent<NetworkManager>();
             relay = GetComponent<PurrTransport>();
             apiBridge = GetComponent<APIBridge>();
+            if (TryBackendUrl(PlayerPrefs.GetString(BackendPreference, apiBridge.url), out var saved))
+                apiBridge.url = saved;
+            relay.masterServer = apiBridge.RelayUrl;
             Application.runInBackground = true;
+        }
+
+        private static bool TryBackendUrl(string input, out string url)
+        {
+            url = null;
+            string value = input.Trim().TrimEnd('/');
+            if (value.EndsWith("/api", System.StringComparison.OrdinalIgnoreCase))
+                value = value.Substring(0, value.Length - 4);
+            if (!value.Contains("://"))
+                value = "http://" + value;
+
+            int authorityStart = value.IndexOf("://", System.StringComparison.Ordinal) + 3;
+            string authority = value.Substring(authorityStart);
+            if (authority.Length == 0 || authority.IndexOfAny(new[] { '/', '\\', '?', '#', '@' }) >= 0)
+                return false;
+            if (!authority.Contains(":") || authority.EndsWith("]"))
+                value += ":8082";
+            if (!System.Uri.TryCreate(value, System.UriKind.Absolute, out var address) ||
+                (address.Scheme != "http" && address.Scheme != "https") ||
+                address.Host.Length == 0 || address.Port <= 0)
+                return false;
+
+            url = $"{address.Scheme}://{address.Host}:{address.Port}/api";
+            return true;
+        }
+
+        private void DrawBackendSettings()
+        {
+            GUILayout.Label("Backend URL or Radmin IP");
+            backendInput = GUILayout.TextField(backendInput, 255);
+            if (GUILayout.Button("Use localhost"))
+                backendInput = LocalBackend;
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Save"))
+            {
+                if (TryBackendUrl(backendInput, out var url))
+                {
+                    apiBridge.url = url;
+                    relay.masterServer = apiBridge.RelayUrl;
+                    PlayerPrefs.SetString(BackendPreference, url);
+                    PlayerPrefs.Save();
+                    accountStatus = "";
+                    editingBackend = false;
+                }
+                else
+                    backendError = "Enter an IP or HTTP(S) URL with an optional port and /api.";
+            }
+            if (GUILayout.Button("Cancel"))
+                editingBackend = false;
+            GUILayout.EndHorizontal();
+            GUILayout.Label(backendError);
         }
 
         private void Start()
@@ -167,6 +226,10 @@ namespace Kursacz.Netcode
                     GUI.enabled = true;
                     GUILayout.Label(lobbyStatus);
                 }
+                else if (editingBackend)
+                {
+                    DrawBackendSettings();
+                }
                 else
                 {
                     GUILayout.Label("Username");
@@ -188,6 +251,13 @@ namespace Kursacz.Netcode
                         accountBusy = true;
                         accountStatus = "Registering…";
                         StartCoroutine(apiBridge.registerHTTP(credentials, FinishAccountRequest));
+                    }
+                    GUI.enabled = !accountBusy;
+                    if (GUILayout.Button("Settings"))
+                    {
+                        backendInput = apiBridge.url;
+                        backendError = "";
+                        editingBackend = true;
                     }
                     GUI.enabled = true;
                     GUILayout.Label(accountStatus);
