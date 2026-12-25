@@ -1,4 +1,3 @@
-using UnityEngine.Networking;
 using System.Collections.Generic;
 using Kursacz.Player;
 using UnityEngine;
@@ -80,20 +79,19 @@ public class APIBridge : MonoBehaviour
         do
         {
             checkAgain = false;
-            using var request = UnityWebRequest.Get(url.TrimEnd('/') + "/achievements");
-            request.timeout = 6;
-            request.SetRequestHeader("Authorization", "Bearer " + _jwtToken);
-            yield return request.SendWebRequest();
+            using var request = new BackendRequest(url.TrimEnd('/') + "/achievements", "GET", token: _jwtToken);
+            
+            yield return request.Send(6);
             if (generation != loginGeneration)
                 yield break;
-            if (request.result != UnityWebRequest.Result.Success)
+            if (!request.Success)
                 continue;
 
             AchievementList list;
             try
             {
                 // JsonUtility expects an object around the API's top-level array.
-                list = JsonUtility.FromJson<AchievementList>("{\"items\":" + request.downloadHandler.text + "}");
+                list = JsonUtility.FromJson<AchievementList>("{\"items\":" + request.Text + "}");
             }
             catch (ArgumentException)
             {
@@ -128,16 +126,12 @@ public class APIBridge : MonoBehaviour
         int failures = 0;
         while (generation == loginGeneration && reports.TryGetValue(session, out string json))
         {
-            using var request = new UnityWebRequest(endpoint, "PUT");
-            request.uploadHandler = new UploadHandlerRaw(System.Text.Encoding.UTF8.GetBytes(json));
-            request.SetRequestHeader("Content-Type", "application/json");
-            request.SetRequestHeader("Authorization", "Bearer " + _jwtToken);
-            request.timeout = 5;
-            yield return request.SendWebRequest();
+            using var request = new BackendRequest(endpoint, "PUT", json, _jwtToken);
+            yield return request.Send(5);
             if (generation != loginGeneration)
                 yield break;
 
-            if (request.result == UnityWebRequest.Result.Success)
+            if (request.Success)
             {
                 CheckAchievements();
                 if (reports[session] == json)
@@ -147,7 +141,7 @@ public class APIBridge : MonoBehaviour
             }
             if (++failures >= 3)
                 break;
-            if (request.responseCode == 401 && !string.IsNullOrEmpty(_refreshToken))
+            if (request.Status == 401 && !string.IsNullOrEmpty(_refreshToken))
                 yield return updateJwt(null);
             else
                 yield return new WaitForSecondsRealtime(failures * 2f);
@@ -184,18 +178,10 @@ public class APIBridge : MonoBehaviour
         {
             bool closing = upload.Closed;
             var state = upload.Latest;
-            using var request = new UnityWebRequest(endpoint, closing ? "DELETE" : "PUT");
-            request.downloadHandler = new DownloadHandlerBuffer();
-            if (!closing)
-            {
-                request.uploadHandler = new UploadHandlerRaw(System.Text.Encoding.UTF8.GetBytes(JsonUtility.ToJson(state)));
-                request.SetRequestHeader("Content-Type", "application/json");
-            }
-            request.timeout = 5;
-            request.SetRequestHeader("Authorization", "Bearer " + _jwtToken);
-            yield return request.SendWebRequest();
+            using var request = new BackendRequest(endpoint, closing ? "DELETE" : "PUT", closing ? null : JsonUtility.ToJson(state), _jwtToken);
+            yield return request.Send(5);
 
-            if (request.result == UnityWebRequest.Result.Success)
+            if (request.Success)
             {
                 if (closing)
                     break;
@@ -204,7 +190,7 @@ public class APIBridge : MonoBehaviour
                 SlotState saved = null;
                 try
                 {
-                    saved = JsonUtility.FromJson<SlotState>(request.downloadHandler.text);
+                    saved = JsonUtility.FromJson<SlotState>(request.Text);
                 }
                 catch (ArgumentException)
                 {
@@ -231,7 +217,7 @@ public class APIBridge : MonoBehaviour
             if (!closing)
                 upload.Confirm(session, null);
 
-            if (request.responseCode == 401 && !string.IsNullOrEmpty(_refreshToken) && failures % 3 == 1)
+            if (request.Status == 401 && !string.IsNullOrEmpty(_refreshToken) && failures % 3 == 1)
                 yield return updateJwt(null);
             else
                 yield return new WaitForSecondsRealtime(Mathf.Min(8, failures * 2));
@@ -241,16 +227,16 @@ public class APIBridge : MonoBehaviour
 
     public IEnumerator authHttp(AuthDTO _auth, Action<string> onComplete)
     {
-        using var request = UnityWebRequest.Post(url.TrimEnd('/') + "/auth",JsonUtility.ToJson(_auth), "application/json");
-        request.timeout = 10;
-        yield return request.SendWebRequest();
+        using var request = new BackendRequest(url.TrimEnd('/') + "/auth", "POST", JsonUtility.ToJson(_auth));
+        
+        yield return request.Send(10);
 
-        if (request.result != UnityWebRequest.Result.Success)
+        if (!request.Success)
         {
-            onComplete("Login failed. Check your credentials or server connection.");
+            onComplete($"Login failed at {request.Url}\n{request.Error}");
             yield break;
         }
-        kysDTO keys = JsonUtility.FromJson<kysDTO>(request.downloadHandler.text);
+        kysDTO keys = JsonUtility.FromJson<kysDTO>(request.Text);
         _jwtToken = keys.accessToken ?? keys.jwtToken;
         _refreshToken = keys.refreshToken;
         _isLoggedIn = !string.IsNullOrEmpty(_jwtToken);
@@ -261,17 +247,17 @@ public class APIBridge : MonoBehaviour
 
     public IEnumerator registerHTTP(AuthDTO credentials, Action<string> onComplete)
     {
-        using var request = UnityWebRequest.Post(url.TrimEnd('/') + "/auth/register",
-            JsonUtility.ToJson(credentials), "application/json");
-        request.timeout = 12;
-        yield return request.SendWebRequest();
+        using var request = new BackendRequest(url.TrimEnd('/') + "/auth/register", "POST",
+            JsonUtility.ToJson(credentials));
+        
+        yield return request.Send(12);
 
-        if (request.responseCode == 201)
+        if (request.Status == 201)
             onComplete("Account created. Click Login.");
-        else if (request.responseCode == 409)
+        else if (request.Status == 409)
             onComplete("Username already taken.");
         else
-            onComplete("Registration failed. Check your details or server connection.");
+            onComplete($"Registration failed at {request.Url}\n{request.Error}");
     }
 
     public IEnumerator updateJwt(string passwd)
@@ -284,21 +270,21 @@ public class APIBridge : MonoBehaviour
         }
         int generation = loginGeneration;
         var body = JsonUtility.ToJson(new kysDTO { refreshToken = _refreshToken });
-        using var request = UnityWebRequest.Post(url.TrimEnd('/') + "/auth/refresh", body, "application/json");
-        request.timeout = 10;
+        using var request = new BackendRequest(url.TrimEnd('/') + "/auth/refresh", "POST", body);
+        
 
         refreshing = true;
-        yield return request.SendWebRequest();
+        yield return request.Send(10);
         refreshing = false;
         if (generation != loginGeneration)
             yield break;
 
-        if (request.result != UnityWebRequest.Result.Success)
+        if (!request.Success)
         {
-            Debug.LogError($"Request failed ({request.responseCode}): {request.error}");
+            Debug.LogError($"Request failed ({request.Status}): {request.Error}");
             yield break;
         }
-        kysDTO keys = JsonUtility.FromJson<kysDTO>(request.downloadHandler.text);
+        kysDTO keys = JsonUtility.FromJson<kysDTO>(request.Text);
         _jwtToken = keys.accessToken ?? keys.jwtToken;
         _refreshToken = keys.refreshToken;
     }
@@ -324,23 +310,22 @@ public class APIBridge : MonoBehaviour
         var body = JsonUtility.ToJson(new LobbyRequest { room = room, host = host });
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            using var request = UnityWebRequest.Post(endpoint, body, "application/json");
-            request.timeout = 10;
-            request.SetRequestHeader("Authorization", "Bearer " + _jwtToken);
-            yield return request.SendWebRequest();
+            using var request = new BackendRequest(endpoint, "POST", body, _jwtToken);
+            
+        yield return request.Send(10);
 
-            if (request.result == UnityWebRequest.Result.Success)
+            if (request.Success)
             {
-                var membership = JsonUtility.FromJson<LobbyMembership>(request.downloadHandler.text);
+                var membership = JsonUtility.FromJson<LobbyMembership>(request.Text);
                 onComplete(membership?.ticket, "Could not read lobby membership.");
                 yield break;
             }
-            if (request.responseCode == 401 && attempt == 0 && !string.IsNullOrEmpty(_refreshToken))
+            if (request.Status == 401 && attempt == 0 && !string.IsNullOrEmpty(_refreshToken))
             {
                 yield return updateJwt(null);
                 continue;
             }
-            var message = request.downloadHandler.text?.Trim();
+            var message = request.Text?.Trim();
             onComplete(null, string.IsNullOrEmpty(message) ? "Lobby service unavailable." : message);
             yield break;
         }
@@ -348,11 +333,10 @@ public class APIBridge : MonoBehaviour
 
     public IEnumerator UpdateLobby(string ticket, bool leave, Action<bool> onComplete)
     {
-        using var request = new UnityWebRequest(url.TrimEnd('/') + "/lobbies/membership", leave ? "DELETE" : "PUT");
-        request.timeout = 10;
-        request.SetRequestHeader("Authorization", "Bearer " + ticket);
-        yield return request.SendWebRequest();
-        onComplete(request.result == UnityWebRequest.Result.Success);
+        using var request = new BackendRequest(url.TrimEnd('/') + "/lobbies/membership", leave ? "DELETE" : "PUT", token: ticket);
+        
+        yield return request.Send(10);
+        onComplete(request.Success);
     }
 
     public void Logout()
